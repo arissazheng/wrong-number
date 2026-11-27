@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Wrong Number · Simulator</title>
+  <link rel="stylesheet" href="sim.css">
+</head>
+<body>
+  <header>
+    <h1>WRONG NUMBER <span>simulator</span></h1>
+    <p class="hint">
+      Keys: <kbd>space</kbd> lift / hang up · <kbd>0</kbd>–<kbd>9</kbd> dial ·
+      <kbd>[</kbd> <kbd>]</kbd> turn TV knob · <kbd>enter</kbd> done talking
+    </p>
+  </header>
+
+  <main>
+    <section class="phone">
+      <div class="sign">Dial <b id="listed">555-0142</b></div>
+      <svg id="dial" viewBox="0 0 300 300" aria-label="Rotary dial"></svg>
+      <button id="hook" class="hook">Lift handset</button>
+      <div id="rec" class="rec" hidden>
+        <span class="dot"></span> Recording <span id="rec-time">0s</span>
+        <meter id="level" min="0" max="0.3" value="0"></meter>
+        <button id="done-talking">Done talking</button>
+      </div>
+      <div class="status">
+        <span id="phone-conn" class="conn">phone ○</span>
+        <span id="knob-conn" class="conn">knob ○</span>
+        <span id="audio-now">silent</span>
+      </div>
+    </section>
+
+    <section class="tv">
+      <div class="tv-frame"><iframe id="tv" src="/tv/" title="TV"></iframe></div>
+      <div class="knob-row">
+        <button id="knob-left" aria-label="Turn knob left">◀</button>
+        <svg id="knob" viewBox="0 0 220 220" aria-label="TV channel knob"></svg>
+        <button id="knob-right" aria-label="Turn knob right">▶</button>
+      </div>
+    </section>
+
+    <section class="log">
+      <h2>Events</h2>
+      <ol id="log"></ol>
+    </section>
+  </main>
+
+  <script src="sim.js"></script>
+</body>
+</html>

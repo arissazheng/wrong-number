@@ -1,0 +1,33 @@
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT / "data"
+AUDIO_DIR = DATA_DIR / "audio"
+DB_PATH = DATA_DIR / "wrong-number.db"
+SOUNDS_DIR = Path(__file__).resolve().parent / "sounds"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+# The number on the sign by the phone. Any number connects; this is just what we print.
+LISTED_NUMBER = "555-0142"
+
+# Dialing
+NUMBER_LENGTH = 7          # a number is complete after this many digits...
+INTERDIGIT_TIMEOUT_S = 4.0  # ...or after this long with no new digit
+MIN_DIGITS = 3              # (but only once at least this many were dialed)
+DIAL_TONE_TIMEOUT_S = 30.0  # off-hook with no dialing -> howler
+
+# Recording
+RECORD_MAX_S = 75
+RECORD_SILENCE_STOP_S = 4
+CONSENT_TIMEOUT_S = 20.0    # no answer to consent -> keep private (the safe default)
+
+# TV knob. Physical positions are labeled like a VHF tuner, 2-13.
+KNOB_POSITIONS = list(range(2, 14))
+KNOB_TO_CHANNEL = {2: 1, 4: 2, 6: 3}   # every other position is static
+DEFAULT_KNOB = 4                       # used until the TV agent reports a position
+
+CHANNELS = {
+    1: {"name": "A Stranger", "tagline": "Connection through listening."},
+    2: {"name": "Someone Like You", "tagline": "Connection through similarity."},
+    3: {"name": "The Other Side", "tagline": "Connection through difference."},
+}

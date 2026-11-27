@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Wrong Number · TV</title>
+  <style>
+    /* Designed for a CRT over composite video: 720×480, 4:3, ~10% overscan margin,
+       big high-contrast type. In a browser it scales to fit the window. */
+    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+    #stage {
+      position: absolute; left: 50%; top: 50%; width: 720px; height: 480px;
+      transform-origin: center; background: #000; overflow: hidden;
+      font-family: "Courier New", ui-monospace, monospace; color: #f2ead8;
+    }
+    #noise { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; transition: opacity 0.4s; }
+    #scanlines {
+      position: absolute; inset: 0; pointer-events: none;
+      background: repeating-linear-gradient(to bottom, rgba(0,0,0,0) 0 2px, rgba(0,0,0,0.28) 2px 3px);
+    }
+    #vignette { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,0,0,0.75) 100%); }
+    /* safe area: inside the overscan */
+    #safe {
+      position: absolute; left: 72px; right: 72px; top: 48px; bottom: 48px;
+      display: flex; flex-direction: column; justify-content: center; align-items: center;
+      text-align: center; transition: opacity 0.4s;
+      text-shadow: 0 0 6px rgba(242, 234, 216, 0.55);
+    }
+    #osd {
+      position: absolute; right: 72px; top: 48px; color: #7dff7a; font-size: 40px; font-weight: bold;
+      text-shadow: 0 0 8px rgba(125,255,122,0.7); opacity: 0; transition: opacity 0.3s;
+    }
+    #osd.show { opacity: 1; }
+    .eyebrow { font-size: 22px; letter-spacing: 0.35em; opacity: 0.75; margin-bottom: 18px; }
+    .title { font-size: 44px; font-weight: bold; letter-spacing: 0.06em; line-height: 1.15; }
+    .body { font-size: 26px; line-height: 1.4; margin-top: 18px; max-width: 540px; }
+    .small { font-size: 22px; opacity: 0.7; margin-top: 26px; letter-spacing: 0.1em; }
+    .digits { font-size: 64px; letter-spacing: 0.18em; font-weight: bold; }
+    .pulse { animation: pulse 1.6s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: 0.35; } }
+    .choices { font-size: 28px; line-height: 1.8; text-align: left; margin-top: 12px; }
+    .rule { width: 60%; border: 0; border-top: 2px solid rgba(242,234,216,0.5); margin: 18px auto; }
+    #conn { position: absolute; left: 8px; bottom: 6px; font-size: 12px; color: #f55; font-family: monospace; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="noise" width="180" height="120"></canvas>
+    <div id="safe"></div>
+    <div id="osd"></div>
+    <div id="scanlines"></div>
+    <div id="vignette"></div>
+    <div id="conn">no signal from brain</div>
+  </div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+// ---------------------------------------------------------------- fit 720×480 to window
+function fit() {
+  const s = Math.min(innerWidth / 720, innerHeight / 480);
+  $("stage").style.transform = `translate(-50%, -50%) scale(${s})`;
+}
+addEventListener("resize", fit); fit();
+
+// ---------------------------------------------------------------- static
+const canvas = $("noise"), g = canvas.getContext("2d");
+const img = g.createImageData(canvas.width, canvas.height);
+let noiseLevel = 1; // 0..1: how much static shows through
+function drawNoise() {
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const v = Math.random() * 255 * noiseLevel;
+    d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255;
+  }
+  // a rolling bright band, like a detuned set
+  const band = Math.floor((performance.now() / 18) % (canvas.height + 30)) - 15;
+  for (let y = Math.max(0, band); y < Math.min(canvas.height, band + 6); y++)
+    for (let x = 0; x < canvas.width; x++) { const i = (y * canvas.width + x) * 4; d[i] = d[i + 1] = d[i + 2] = Math.min(255, d[i] + 40 * noiseLevel); }
+  g.putImageData(img, 0, 0);
+  requestAnimationFrame(drawNoise);
+}
+drawNoise();
+
+// ---------------------------------------------------------------- state
+let channels = {};
+let knob = { position: null, channel: null, channel_info: null };
+let scene = { scene: "idle", data: {} };
+
+function showOSD(pos) {
+  $("osd").textContent = `CH ${String(pos).padStart(2, "0")}`;
+  $("osd").classList.add("show");
+  clearTimeout(showOSD.t);
+  showOSD.t = setTimeout(() => $("osd").classList.remove("show"), 1800);
+}
+
+function channelHeader(ch) {
+  const info = channels[ch];
+  return info ? `<div class="eyebrow">CHANNEL ${ch}</div><div class="title">${esc(info.name.toUpperCase())}</div>` : "";
+}
+
+// Each scene returns [html, staticLevel]. staticLevel is how much noise shows.
+const SCENES = {
+  idle: () => [`
+      ${channelHeader(knob.channel)}
+      <div class="body">${esc(channels[knob.channel]?.tagline)}</div>
+      <div class="small pulse">PICK UP THE PHONE</div>`, 0.22],
+  dial_tone: () => [`<div class="eyebrow">THE LINE IS OPEN</div><div class="title pulse">DIAL A NUMBER</div>`, 0.25],
+  dialing: (d) => [`<div class="eyebrow">DIALING</div><div class="digits">${esc(fmtNumber(d.digits))}</div>`, 0.2],
+  ringing: (d) => [`<div class="digits">${esc(fmtNumber(d.digits))}</div><div class="small pulse">RINGING…</div>`, 0.25],
+  greeting: () => [`<div class="eyebrow">CONNECTED</div><div class="title">YOU'VE REACHED<br>THE WRONG NUMBER</div>`, 0.15],
+  listening: () => [`<div class="eyebrow">ON THE LINE</div><div class="title pulse">LISTENING</div><div class="small">take your time</div>`, 0.12],
+  consent: () => [`
+      <div class="eyebrow">ONE MORE THING</div>
+      <div class="choices">DIAL 1 · let a stranger hear this<br>DIAL 2 · keep it between us</div>`, 0.15],
+  thinking: () => [`<div class="eyebrow">SEARCHING THE ARCHIVE</div><div class="title pulse">SOMEONE LEFT<br>A STORY FOR YOU</div>`, 0.6],
+  playback: (d) => [`
+      ${channelHeader(knob.channel)}
+      <hr class="rule">
+      <div class="body">${d.placeholder ? "[ a stranger's voice and fragments of both stories will appear here ]" : ""}</div>`, 0.15],
+  connection: (d) => [`
+      <div class="eyebrow">CONNECTION NO. ——</div>
+      <div class="body">${d.placeholder ? "[ the connection Claude writes will appear here ]" : ""}</div>
+      <div class="small">delete code ${esc(d.delete_code)}</div>`, 0.15],
+  off_hook: () => [`<div class="title pulse">PLEASE HANG UP</div>`, 0.35],
+};
+
+function fmtNumber(d = "") { return d.length > 3 ? `${d.slice(0, 3)}-${d.slice(3)}` : d; }
+
+function render() {
+  const fn = SCENES[scene.scene];
+  let [html, level] = fn ? fn(scene.data || {}) : [`<div class="title">${esc(scene.scene)}</div>`, 0.2];
+  const onStatic = knob.position != null && !knob.channel;
+  if (onStatic) {
+    // Between stations: mostly static. Outside a call, nothing at all.
+    level = 1;
+    if (scene.scene === "idle") html = "";
+    $("safe").style.opacity = scene.scene === "idle" ? 0 : 0.25;
+  } else {
+    $("safe").style.opacity = 1;
+  }
+  noiseLevel = level;
+  $("safe").innerHTML = html;
+}
+
+// ---------------------------------------------------------------- socket
+(function open(retry = 500) {
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/tv`);
+  ws.onopen = () => { $("conn").textContent = ""; retry = 500; };
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    if (msg.type === "hello") channels = msg.channels;
+    else if (msg.type === "knob") { const changed = knob.position !== null && knob.position !== msg.position; knob = msg; if (changed) showOSD(msg.position); }
+    else if (msg.type === "scene") scene = msg;
+    render();
+  };
+  ws.onclose = () => { $("conn").textContent = "no signal from brain"; noiseLevel = 1; setTimeout(() => open(Math.min(retry * 2, 5000)), retry); };
+})();
+</script>
+</body>
+</html>
