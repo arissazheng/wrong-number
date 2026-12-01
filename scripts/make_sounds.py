@@ -29,9 +29,7 @@ VOICE_LINES = {
         "Dial two to keep it just between us."
     ),
     "thanks": "Thank you. Someone has left a story for you, too. Keep listening.",
-    "placeholder_story": (
-        "This is where a stranger's story will play. The matching isn't built yet."
-    ),
+    "quiet_line": "The line is quiet tonight. No one else has left a story yet. But someone will hear yours.",
     "goodbye": "Thank you for calling. You can hang up now.",
 }
 

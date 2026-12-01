@@ -1,5 +1,6 @@
 """SQLite storage: stories and connections."""
 
+import json
 import secrets
 import sqlite3
 import string
@@ -14,6 +15,7 @@ CREATE TABLE IF NOT EXISTS stories (
     audio_path  TEXT,
     duration_s  REAL,
     transcript  TEXT,
+    words_json  TEXT,
     card_json   TEXT,
     consent     TEXT CHECK (consent IN ('public', 'private')),
     status      TEXT NOT NULL DEFAULT 'pending'
@@ -41,7 +43,16 @@ def connect() -> sqlite3.Connection:
     db = sqlite3.connect(config.DB_PATH)
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
+    _migrate(db)
     return db
+
+
+def _migrate(db) -> None:
+    """Add columns that newer code expects to databases created by older code."""
+    cols = {r["name"] for r in db.execute("PRAGMA table_info(stories)")}
+    if "words_json" not in cols:
+        db.execute("ALTER TABLE stories ADD COLUMN words_json TEXT")
+    db.commit()
 
 
 def now() -> str:
@@ -54,10 +65,10 @@ def new_delete_code() -> str:
     return "WN-" + "".join(secrets.choice(alphabet) for _ in range(4))
 
 
-def create_story(db, story_id: str, dialed: str) -> None:
+def create_story(db, story_id: str, dialed: str | None, *, is_seed: bool = False) -> None:
     db.execute(
-        "INSERT INTO stories (id, created_at, dialed, delete_code) VALUES (?, ?, ?, ?)",
-        (story_id, now(), dialed, new_delete_code()),
+        "INSERT INTO stories (id, created_at, dialed, delete_code, is_seed) VALUES (?, ?, ?, ?, ?)",
+        (story_id, now(), dialed, new_delete_code(), int(is_seed)),
     )
     db.commit()
 
@@ -73,6 +84,37 @@ def set_audio(db, story_id: str, audio_path: str, duration_s: float | None) -> N
 def set_consent(db, story_id: str, consent: str) -> None:
     db.execute("UPDATE stories SET consent = ? WHERE id = ?", (consent, story_id))
     db.commit()
+
+
+def set_status(db, story_id: str, status: str) -> None:
+    db.execute("UPDATE stories SET status = ? WHERE id = ?", (status, story_id))
+    db.commit()
+
+
+def set_transcript(db, story_id: str, text: str, words: list[dict]) -> None:
+    db.execute("UPDATE stories SET transcript = ?, words_json = ? WHERE id = ?",
+               (text, json.dumps(words), story_id))
+    db.commit()
+
+
+# A story strangers may hear: shared, approved, with audio and a transcript.
+PLAYABLE = ("consent = 'public' AND status = 'approved' "
+            "AND audio_path IS NOT NULL AND transcript IS NOT NULL AND transcript != ''")
+
+
+def is_playable(db, story_id: str) -> bool:
+    return db.execute(f"SELECT 1 FROM stories WHERE id = ? AND {PLAYABLE}", (story_id,)).fetchone() is not None
+
+
+def random_playable(db, *, exclude: str | None = None, recent_minutes: int = 10):
+    """A random story to play, skipping the caller's own and (for non-seed stories) very
+    recent ones, so friends visiting together don't just hear each other."""
+    return db.execute(
+        f"""SELECT * FROM stories WHERE {PLAYABLE} AND id != ?
+            AND (is_seed = 1 OR datetime(created_at) < datetime('now', ?))
+            ORDER BY random() LIMIT 1""",
+        (exclude or "", f"-{recent_minutes} minutes"),
+    ).fetchone()
 
 
 def discard_story(db, story_id: str) -> None:

@@ -7,12 +7,13 @@ cancels it at whatever line it's on.
 
 import asyncio
 import itertools
+import json
 import logging
 import uuid
 
 from fastapi import WebSocket
 
-from . import config, store
+from . import config, pipeline, store
 
 log = logging.getLogger("wrong-number")
 
@@ -28,6 +29,13 @@ class Hub:
         self.scene: dict = {"type": "scene", "scene": "idle", "data": {}}
         self.call: Call | None = None
         self.call_task: asyncio.Task | None = None
+        self.background: set[asyncio.Task] = set()
+
+    def spawn(self, coro) -> None:
+        """Run work that must outlive the call (e.g. transcription after hang-up)."""
+        task = asyncio.create_task(coro)
+        self.background.add(task)
+        task.add_done_callback(self.background.discard)
 
     # ---- outputs -------------------------------------------------------
     async def send_phone(self, msg: dict) -> None:
@@ -140,12 +148,16 @@ class Call:
             if evt.get("type") in types:
                 return evt
 
-    async def play(self, sound: str, *, loop: bool = False,
-                   interrupt_on: set[str] = frozenset()) -> dict | None:
-        """Play a sound in the handset. Waits until it finishes unless `loop`.
+    async def play(self, sound: str, **kwargs) -> dict | None:
+        """Play one of the bundled sounds (brain/sounds/<sound>.wav) in the handset."""
+        return await self.play_url(f"/sounds/{sound}.wav", **kwargs)
+
+    async def play_url(self, url: str, *, loop: bool = False,
+                       interrupt_on: set[str] = frozenset()) -> dict | None:
+        """Play audio in the handset. Waits until it finishes unless `loop`.
         Returns the interrupting event if one of `interrupt_on` arrived first."""
         play_id = f"p{next(self._play_ids)}"
-        await self.hub.send_phone({"type": "play", "id": play_id, "url": f"/sounds/{sound}.wav", "loop": loop})
+        await self.hub.send_phone({"type": "play", "id": play_id, "url": url, "loop": loop})
         if loop:
             return None
         while True:
@@ -203,7 +215,7 @@ class Call:
 
         # Record.
         self.story_id = uuid.uuid4().hex[:12]
-        store.create_story(self.hub.db, self.story_id, number)
+        store.create_story(self.hub.db, self.story_id, number, is_seed=config.SEED_MODE)
         await self.hub.set_scene("listening")
         await self.hub.send_phone({
             "type": "record_start",
@@ -227,17 +239,34 @@ class Call:
                 break
         consent = "public" if evt and evt.get("d") == 1 else "private"
         store.set_consent(self.hub.db, self.story_id, consent)
+        if config.SEED_MODE and consent == "public":
+            store.set_status(self.hub.db, self.story_id, "approved")
         self.consented = True
-        log.info("story %s saved as %s", self.story_id, consent)
+        log.info("story %s saved as %s%s", self.story_id, consent, " (seed)" if config.SEED_MODE else "")
 
-        # TODO(milestone 2-4): transcribe, analyze, match all three channels in parallel.
+        # Only after consent does the audio leave this machine for transcription.
+        # It runs in the background so hanging up doesn't stop it.
+        self.hub.spawn(pipeline.process_story(self.hub.db, self.story_id))
+
+        # TODO(milestone 4): Claude analyze + match Channels 2 and 3 in parallel here.
         await self.hub.set_scene("thinking")
         await self.play("thanks")
 
-        # TODO(milestone 3-4): play the matched stranger for the knob's channel; switch on knob turns.
+        # Channel 1 for every channel until matching exists.
+        # TODO(milestone 4): play the matched stranger for the knob's channel; switch on knob turns.
         channel = config.KNOB_TO_CHANNEL.get(self.hub.knob)
-        await self.hub.set_scene("playback", channel=channel, placeholder=True)
-        await self.play("placeholder_story")
+        stranger = store.random_playable(self.hub.db, exclude=self.story_id)
+        if stranger is None:
+            await self.hub.set_scene("playback", channel=channel, empty=True)
+            await self.play("quiet_line")
+        else:
+            log.info("playing stranger %s on channel %s", stranger["id"], channel)
+            await self.hub.set_scene("playback", channel=channel, story={
+                "id": stranger["id"],
+                "words": json.loads(stranger["words_json"] or "[]"),
+                "duration_s": stranger["duration_s"],
+            })
+            await self.play_url(f"/recordings/{stranger['id']}.wav")
 
         await self.hub.set_scene("connection", channel=channel, placeholder=True,
                                  delete_code=store.get_story(self.hub.db, self.story_id)["delete_code"])

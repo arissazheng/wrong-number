@@ -1,4 +1,7 @@
+import os
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
@@ -6,6 +9,13 @@ AUDIO_DIR = DATA_DIR / "audio"
 DB_PATH = DATA_DIR / "wrong-number.db"
 SOUNDS_DIR = Path(__file__).resolve().parent / "sounds"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+load_dotenv(ROOT / ".env")
+
+# Seed mode: stories recorded through the phone go straight into the archive as
+# approved, shared seed stories. Use it to record friends before the exhibit.
+#   SEED_MODE=1 uv run uvicorn brain.server:app ...
+SEED_MODE = os.environ.get("SEED_MODE", "") not in ("", "0", "false")
 
 # The number on the sign by the phone. Any number connects; this is just what we print.
 LISTED_NUMBER = "555-0142"

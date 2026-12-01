@@ -5,16 +5,17 @@
 Then open http://localhost:8000/sim (phone + knob simulator) and /tv (the CRT page).
 """
 
+import asyncio
 import logging
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, store
+from . import audio, config, store
 from .session import Hub
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
@@ -82,11 +83,27 @@ async def upload_audio(story_id: str, file: UploadFile, duration_s: float | None
     ext = Path(file.filename or "").suffix.lower() or ".wav"
     if ext not in ALLOWED_AUDIO:
         raise HTTPException(400, "unsupported audio type")
-    path = config.AUDIO_DIR / f"{story_id}{ext}"
-    path.write_bytes(await file.read())
-    store.set_audio(hub.db, story_id, str(path.relative_to(config.ROOT)), duration_s)
-    log.info("saved recording %s (%.1fs)", path.name, duration_s or 0)
+    raw = config.AUDIO_DIR / f"{story_id}.upload{ext}"
+    raw.write_bytes(await file.read())
+    try:
+        wav = await asyncio.to_thread(audio.to_wav, raw)
+    except Exception as err:
+        raw.unlink(missing_ok=True)
+        log.error("could not convert recording %s: %s", story_id, err)
+        raise HTTPException(422, "could not read audio")
+    wav = wav.rename(config.AUDIO_DIR / f"{story_id}.wav")
+    seconds = audio.duration_s(wav)
+    store.set_audio(hub.db, story_id, str(wav.relative_to(config.ROOT)), seconds)
+    log.info("saved recording %s (%.1fs)", wav.name, seconds)
     return {"ok": True}
+
+
+@app.get("/recordings/{story_id}.wav")
+async def recording(story_id: str):  # async: the SQLite connection lives on the event-loop thread
+    """A stranger's story, for the phone to play. Only shared + approved stories are served."""
+    if not re.fullmatch(r"[0-9a-f]{12}", story_id) or not store.is_playable(hub.db, story_id):
+        raise HTTPException(404)
+    return FileResponse(config.AUDIO_DIR / f"{story_id}.wav", media_type="audio/wav")
 
 
 # ---- TV ----------------------------------------------------------------

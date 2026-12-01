@@ -15,6 +15,28 @@ uv run uvicorn brain.server:app --host 0.0.0.0 --port 8000 --reload
 
 Simulator keys: `space` lift/hang up · `0`–`9` dial · `[` `]` turn the TV knob · `enter` done talking. The simulator needs microphone permission to record; without it, it uploads a second of silence so the flow still runs.
 
+## Keys
+
+Put API keys in `.env` (ignored by git):
+
+```
+DEEPGRAM_API_KEY=...
+```
+
+Recordings are only sent for transcription **after** the caller consents.
+
+## Seed stories
+
+Two ways to fill the archive before the exhibit (only with people's consent for strangers to hear them):
+
+```bash
+uv run python scripts/ingest_seed.py seed/      # import a folder of audio files (seed/ is ignored by git)
+SEED_MODE=1 uv run uvicorn brain.server:app --port 8000   # stories recorded through the phone/sim are auto-approved
+uv run python scripts/ingest_seed.py --retry    # re-transcribe anything that failed
+```
+
+Strangers only ever hear stories that are shared, approved and transcribed. New visitor stories stay `pending` until approved (the admin page comes later).
+
 ## Regenerate sounds
 
 ```bash
@@ -39,6 +61,8 @@ uv run python tests/fake_phone.py 1 --hangup   # hang up mid-recording: story is
 |---|---|
 | `brain/server.py` | HTTP + WebSocket endpoints for the phone, TV and knob |
 | `brain/session.py` | The call, as one script: dial tone → dialing → ringing → greeting → record → consent → (match) → playback |
+| `brain/stt.py`, `brain/pipeline.py` | Transcription (Deepgram) with word timings, run after consent |
+| `brain/audio.py` | Converts every recording to 16 kHz mono WAV (needs `ffmpeg`) |
 | `brain/store.py` | SQLite (`data/wrong-number.db`) and recordings (`data/audio/`) |
 | `brain/config.py` | Number length, timeouts, knob-position → channel map |
 | `brain/static/sim/` | Browser simulator: speaks the same protocol as the Pi agents |

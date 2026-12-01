@@ -39,6 +39,15 @@
     @keyframes pulse { 50% { opacity: 0.35; } }
     .choices { font-size: 28px; line-height: 1.8; text-align: left; margin-top: 12px; }
     .rule { width: 60%; border: 0; border-top: 2px solid rgba(242,234,216,0.5); margin: 18px auto; }
+    #words {
+      height: 190px; width: 560px; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end;
+      font-size: 30px; line-height: 1.45; text-align: left; margin-top: 10px;
+    }
+    /* Unrevealed words take no space, so the newest line sits at the bottom. */
+    #words .w { display: none; }
+    #words .w.on { display: inline; animation: fadein 0.35s; }
+    @keyframes fadein { from { opacity: 0; } }
+    #words .w.now { color: #fff6dc; text-shadow: 0 0 12px rgba(255, 246, 220, 0.9); }
     #conn { position: absolute; left: 8px; bottom: 6px; font-size: 12px; color: #f55; font-family: monospace; }
   </style>
 </head>
@@ -114,10 +123,10 @@ const SCENES = {
       <div class="eyebrow">ONE MORE THING</div>
       <div class="choices">DIAL 1 · let a stranger hear this<br>DIAL 2 · keep it between us</div>`, 0.15],
   thinking: () => [`<div class="eyebrow">SEARCHING THE ARCHIVE</div><div class="title pulse">SOMEONE LEFT<br>A STORY FOR YOU</div>`, 0.6],
-  playback: (d) => [`
-      ${channelHeader(knob.channel)}
-      <hr class="rule">
-      <div class="body">${d.placeholder ? "[ a stranger's voice and fragments of both stories will appear here ]" : ""}</div>`, 0.15],
+  playback: (d) => d.story ? [`
+      <div class="eyebrow">CHANNEL ${esc(knob.channel ?? "")} · A STRANGER</div>
+      <div id="words"><div>${(d.story.words || []).map((w, i) => `<span class="w" data-i="${i}">${esc(w.w)} </span>`).join("")}</div></div>`, 0.12]
+    : [`<div class="eyebrow">CHANNEL ${esc(knob.channel ?? "")}</div><div class="title">THE LINE IS QUIET<br>TONIGHT</div>`, 0.35],
   connection: (d) => [`
       <div class="eyebrow">CONNECTION NO. ——</div>
       <div class="body">${d.placeholder ? "[ the connection Claude writes will appear here ]" : ""}</div>
@@ -143,6 +152,25 @@ function render() {
   $("safe").innerHTML = html;
 }
 
+// ---------------------------------------------------------------- word sync
+// The phone starts the stranger's audio right after this scene arrives, so the
+// scene's arrival time is the audio's start time (close enough to read along).
+let playbackStart = 0;
+function syncWords() {
+  const box = document.getElementById("words");
+  const words = scene.scene === "playback" && scene.data?.story?.words;
+  if (box && words) {
+    const t = (performance.now() - playbackStart) / 1000;
+    box.querySelectorAll(".w").forEach((el) => {
+      const w = words[+el.dataset.i];
+      el.classList.toggle("on", t >= w.start);
+      el.classList.toggle("now", t >= w.start && t < w.end + 0.15);
+    });
+  }
+  requestAnimationFrame(syncWords);
+}
+syncWords();
+
 // ---------------------------------------------------------------- socket
 (function open(retry = 500) {
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/tv`);
@@ -151,7 +179,7 @@ function render() {
     const msg = JSON.parse(e.data);
     if (msg.type === "hello") channels = msg.channels;
     else if (msg.type === "knob") { const changed = knob.position !== null && knob.position !== msg.position; knob = msg; if (changed) showOSD(msg.position); }
-    else if (msg.type === "scene") scene = msg;
+    else if (msg.type === "scene") { scene = msg; if (msg.scene === "playback") playbackStart = performance.now(); }
     render();
   };
   ws.onclose = () => { $("conn").textContent = "no signal from brain"; noiseLevel = 1; setTimeout(() => open(Math.min(retry * 2, 5000)), retry); };
