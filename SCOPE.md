@@ -111,7 +111,9 @@ IDLE ──offhook──► DIAL_TONE ──digits──► DIALING ──number
 - The **ringing is the anticipation moment**: 2–4 rings, then a click and the greeting.
 - **Dialing takes time.** A 7-digit number on a rotary dial takes ~10–15 s, which is part of the ritual. Keep the number to 7 digits, not 10.
 
-**The TV's physical channel knob picks the channel.** The phone is for speaking. The TV is for choosing who to hear. The knob has ~12 detent positions, so map three of them to the channels (e.g. 2, 4, 6, styled like old broadcast channels). Every other position shows **static**, so tuning between stations feels like searching the dial.
+**MVP: the rotary dial picks the channel (built; the default).** Each channel is a phone line. After consent, the voice on the phone says three lines are open: "Dial one for a stranger. Dial two for someone like you. Dial three for someone on the other side." There's no TV screen for this choice. The TV keeps showing the searching static while Claude matches. Dialing 1, 2 or 3 during playback switches lines instantly. Any other digit, or the line already playing, is ignored. If nothing is dialed within 12 s, it defaults to line 2.
+
+**Later: the TV's physical channel knob picks the channel** (also built, switched on with `CHANNEL_SELECT=knob` once the knob is wired). The phone is for speaking. The TV is for choosing who to hear. The knob has ~12 detent positions, so map three of them to the channels (e.g. 2, 4, 6, styled like old broadcast channels). Every other position shows **static**, so tuning between stations feels like searching the dial.
 
 - **Before the call (idle):** turning the knob shows each channel's idle card (name, tagline, ambient visuals), so visitors learn what the knob does just by playing with it.
 - **When the recording ends**, the brain computes the matches for **all three channels in parallel** (Ch. 1 is just a random pick, so only two Claude match calls). Playback starts on whichever channel the knob is on.

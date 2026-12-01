@@ -35,6 +35,15 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Wrong Number", lifespan=lifespan)
 
 
+@app.middleware("http")
+async def no_stale_pages(request, call_next):
+    """Make browsers (including the TV Pi's kiosk) re-check the sim/TV pages so updates show up."""
+    response = await call_next(request)
+    if request.url.path.startswith(("/sim", "/tv")):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 @app.get("/")
 def root():
     return RedirectResponse("/sim/")

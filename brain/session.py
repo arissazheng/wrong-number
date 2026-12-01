@@ -7,7 +7,6 @@ cancels it at whatever line it's on.
 
 import asyncio
 import itertools
-import json
 import logging
 import uuid
 
@@ -31,11 +30,12 @@ class Hub:
         self.call_task: asyncio.Task | None = None
         self.background: set[asyncio.Task] = set()
 
-    def spawn(self, coro) -> None:
+    def spawn(self, coro) -> asyncio.Task:
         """Run work that must outlive the call (e.g. transcription after hang-up)."""
         task = asyncio.create_task(coro)
         self.background.add(task)
         task.add_done_callback(self.background.discard)
+        return task
 
     # ---- outputs -------------------------------------------------------
     async def send_phone(self, msg: dict) -> None:
@@ -58,18 +58,26 @@ class Hub:
         await self._broadcast_tv(self.scene)
 
     def knob_msg(self) -> dict:
-        channel = config.KNOB_TO_CHANNEL.get(self.knob)
+        """The channel the TV should show. With the dial, it's whatever this call dialed."""
+        if config.CHANNEL_SELECT == "dial":
+            position, channel = None, (self.call.channel if self.call else None)
+        else:
+            position, channel = self.knob, config.KNOB_TO_CHANNEL.get(self.knob)
         return {
             "type": "knob",
-            "position": self.knob,
+            "position": position,
             "channel": channel,
             "channel_info": config.CHANNELS.get(channel),
         }
 
+    async def broadcast_channel(self) -> None:
+        await self._broadcast_tv(self.knob_msg())
+
     async def add_tv(self, ws: WebSocket) -> None:
         self.tvs.add(ws)
         await ws.send_json({"type": "hello", "channels": config.CHANNELS,
-                            "knob_to_channel": config.KNOB_TO_CHANNEL})
+                            "knob_to_channel": config.KNOB_TO_CHANNEL,
+                            "channel_select": config.CHANNEL_SELECT})
         await ws.send_json(self.knob_msg())
         await ws.send_json(self.scene)
 
@@ -77,10 +85,14 @@ class Hub:
     async def on_knob(self, position: int) -> None:
         if position not in config.KNOB_POSITIONS:
             return
+        if config.CHANNEL_SELECT != "knob":
+            self.knob = position  # remembered, but channels come from the rotary dial for now
+            return
+        changed = config.KNOB_TO_CHANNEL.get(self.knob) != config.KNOB_TO_CHANNEL.get(position)
         self.knob = position
         log.info("knob -> %s (channel %s)", position, config.KNOB_TO_CHANNEL.get(position))
         await self._broadcast_tv(self.knob_msg())
-        if self.call:
+        if self.call and changed:  # only a change of station matters to the call
             self.call.events.put_nowait({"type": "knob", "position": position})
 
     async def on_phone_event(self, evt: dict) -> None:
@@ -115,12 +127,14 @@ class Hub:
                 await self.call_task
             except asyncio.CancelledError:
                 pass
-        if self.call:
+        had_call = self.call is not None
+        self.call = None
+        self.call_task = None
+        if had_call:
             await self.send_phone({"type": "stop_audio"})
             await self.send_phone({"type": "record_stop"})
             await self.set_scene("idle")
-        self.call = None
-        self.call_task = None
+            await self.broadcast_channel()
 
 
 class Call:
@@ -131,6 +145,18 @@ class Call:
         self.events: asyncio.Queue[dict] = asyncio.Queue()
         self.story_id: str | None = None
         self.consented = False
+        self.channel: int | None = None  # dialed channel (CHANNEL_SELECT == "dial")
+
+    def current_channel(self) -> int | None:
+        """The channel to play: dialed on the phone, or tuned on the TV knob (None = static)."""
+        if config.CHANNEL_SELECT == "dial":
+            return self.channel
+        return config.KNOB_TO_CHANNEL.get(self.hub.knob)
+
+    async def set_channel(self, channel: int) -> None:
+        self.channel = channel
+        log.info("channel -> %s (dialed)", channel)
+        await self.hub.broadcast_channel()
 
     # ---- helpers -------------------------------------------------------
     async def next_event(self, types: set[str], timeout: float | None) -> dict | None:
@@ -152,10 +178,10 @@ class Call:
         """Play one of the bundled sounds (brain/sounds/<sound>.wav) in the handset."""
         return await self.play_url(f"/sounds/{sound}.wav", **kwargs)
 
-    async def play_url(self, url: str, *, loop: bool = False,
-                       interrupt_on: set[str] = frozenset()) -> dict | None:
+    async def play_url(self, url: str, *, loop: bool = False, interrupt_on: set[str] = frozenset(),
+                       interrupt_if=lambda evt: True) -> dict | None:
         """Play audio in the handset. Waits until it finishes unless `loop`.
-        Returns the interrupting event if one of `interrupt_on` arrived first."""
+        Returns the interrupting event if one of `interrupt_on` (that passes `interrupt_if`) arrived first."""
         play_id = f"p{next(self._play_ids)}"
         await self.hub.send_phone({"type": "play", "id": play_id, "url": url, "loop": loop})
         if loop:
@@ -168,6 +194,8 @@ class Call:
                 if evt.get("id") == play_id:
                     return None
                 continue  # stale play_done from an earlier sound
+            if not interrupt_if(evt):
+                continue
             await self.hub.send_phone({"type": "stop_audio"})
             return evt
 
@@ -239,39 +267,103 @@ class Call:
                 break
         consent = "public" if evt and evt.get("d") == 1 else "private"
         store.set_consent(self.hub.db, self.story_id, consent)
-        if config.SEED_MODE and consent == "public":
-            store.set_status(self.hub.db, self.story_id, "approved")
         self.consented = True
         log.info("story %s saved as %s%s", self.story_id, consent, " (seed)" if config.SEED_MODE else "")
 
-        # Only after consent does the audio leave this machine for transcription.
-        # It runs in the background so hanging up doesn't stop it.
-        self.hub.spawn(pipeline.process_story(self.hub.db, self.story_id))
-
-        # TODO(milestone 4): Claude analyze + match Channels 2 and 3 in parallel here.
+        # Only after consent does the audio leave this machine. Transcribe, analyze, and match
+        # every channel at once; it's spawned so it still finishes (and saves) if they hang up.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + config.MATCH_TIMEOUT_S
+        prep = self.hub.spawn(pipeline.prepare_matches(self.hub.db, self.story_id))
         await self.hub.set_scene("thinking")
         await self.play("thanks")
+        if config.CHANNEL_SELECT == "dial":
+            await self.choose_channel()  # Claude keeps matching while they decide
+        if not prep.done():
+            await self.play("line_static", loop=True)  # the line stays open while Claude listens
+        try:
+            results = await asyncio.wait_for(asyncio.shield(prep), max(0.5, deadline - loop.time()))
+        except (TimeoutError, Exception) as err:
+            log.warning("matching didn't finish in time (%r); playing a random stranger", err)
+            stranger = store.random_playable(self.hub.db, exclude=self.story_id)
+            results = {ch: pipeline._channel1({"id": stranger["id"], "card": None}) | {"fallback": True}
+                       for ch in (1, 2, 3)} if stranger else {}
+        await self.hub.send_phone({"type": "stop_audio"})
 
-        # Channel 1 for every channel until matching exists.
-        # TODO(milestone 4): play the matched stranger for the knob's channel; switch on knob turns.
-        channel = config.KNOB_TO_CHANNEL.get(self.hub.knob)
-        stranger = store.random_playable(self.hub.db, exclude=self.story_id)
-        if stranger is None:
-            await self.hub.set_scene("playback", channel=channel, empty=True)
+        if not results:
+            await self.hub.set_scene("playback", channel=self.current_channel(), empty=True)
             await self.play("quiet_line")
-        else:
-            log.info("playing stranger %s on channel %s", stranger["id"], channel)
-            await self.hub.set_scene("playback", channel=channel, story={
-                "id": stranger["id"],
-                "words": json.loads(stranger["words_json"] or "[]"),
-                "duration_s": stranger["duration_s"],
-            })
-            await self.play_url(f"/recordings/{stranger['id']}.wav")
+            await self.goodbye(None, None)
+            return
 
-        await self.hub.set_scene("connection", channel=channel, placeholder=True,
-                                 delete_code=store.get_story(self.hub.db, self.story_id)["delete_code"])
+        channel = await self.playback(results)
+        await self.goodbye(channel, results.get(channel))
+
+    async def choose_channel(self) -> None:
+        """Dial mode: the phone says three lines are open and which number reaches each one."""
+        valid = lambda evt: evt.get("d") in config.CHANNELS  # noqa: E731
+        # Audio only: the TV stays on the "thinking" static while the phone lists the open lines.
+        evt = await self.play("choose_channel", interrupt_on={"digit"}, interrupt_if=valid)
+        deadline = asyncio.get_running_loop().time() + config.CHANNEL_CHOICE_TIMEOUT_S
+        while evt is None or not valid(evt):
+            remaining = deadline - asyncio.get_running_loop().time()
+            evt = await self.next_event({"digit"}, remaining) if remaining > 0 else None
+            if evt is None:
+                break
+        await self.set_channel(evt["d"] if evt else config.DEFAULT_CHANNEL)
+
+    async def playback(self, results: dict[int, dict]) -> int:
+        """Play the stranger for the current channel. Changing channel (dialing 1-3 on the phone,
+        or turning the TV knob) switches strangers instantly, since they're all ready; with the
+        knob, landing between stations plays line static. Returns the channel the visitor ended on."""
+        last_channel = self.current_channel() or config.DEFAULT_CHANNEL
+        while True:
+            channel = self.current_channel()
+            if channel is None:
+                # Between stations: static until they tune back in (or give up).
+                await self.hub.set_scene("playback", channel=None, static=True)
+                await self.play("line_static", loop=True)
+                evt = await self.next_event({"knob"}, config.STATIC_GIVE_UP_S)
+                await self.hub.send_phone({"type": "stop_audio"})
+                if evt is None:
+                    return last_channel
+                continue
+
+            last_channel = channel
+            r = results[channel]
+            log.info("playing %s on channel %s%s", r["story_id"], channel, " (fallback)" if r.get("fallback") else "")
+            await self.hub.set_scene("playback", channel=channel,
+                                     story=pipeline.story_payload(self.hub.db, r["story_id"]),
+                                     caller_fragment=r.get("caller_fragment") or "")
+            if config.CHANNEL_SELECT == "dial":
+                evt = await self.play_url(
+                    f"/recordings/{r['story_id']}.wav", interrupt_on={"digit"},
+                    interrupt_if=lambda e, ch=channel: e.get("d") in config.CHANNELS and e["d"] != ch)
+                if evt is not None:
+                    await self.set_channel(evt["d"])
+            else:
+                evt = await self.play_url(f"/recordings/{r['story_id']}.wav", interrupt_on={"knob"})
+            if evt is None:
+                return channel  # the story played to the end
+            # Channel changed: loop round and play the new channel's stranger.
+
+    async def goodbye(self, channel: int | None, result: dict | None) -> None:
+        story = store.get_story(self.hub.db, self.story_id)
+        number = None
+        if result:
+            number = store.add_connection(self.hub.db, self.story_id, result["story_id"], channel,
+                                          result.get("why"), result.get("connection"))
+        await self.hub.set_scene(
+            "connection",
+            channel=channel,
+            number=number,
+            text=(result or {}).get("connection"),
+            caller_fragment=(result or {}).get("caller_fragment") or "",
+            stranger_fragment=(result or {}).get("stranger_fragment") or "",
+            delete_code=story["delete_code"],
+        )
         await self.play("goodbye")
-        await asyncio.sleep(20)
+        await asyncio.sleep(30)
         await self.off_hook_forever()
 
     def cleanup(self) -> None:

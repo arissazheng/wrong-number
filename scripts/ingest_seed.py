@@ -1,7 +1,7 @@
 """Add pre-recorded, consented stories to the archive as approved seed stories.
 
     uv run python scripts/ingest_seed.py seed/            # every audio file in seed/
-    uv run python scripts/ingest_seed.py --retry          # re-transcribe stories missing a transcript
+    uv run python scripts/ingest_seed.py --retry          # redo stories missing a transcript or analysis
 
 Only add recordings from people who agreed that strangers may hear them.
 Audio files stay out of git (seed/ is ignored).
@@ -42,14 +42,15 @@ async def ingest(folder: Path) -> None:
         store.set_consent(db, story_id, "public")
         store.set_status(db, story_id, "approved")
         ok = await pipeline.process_story(db, story_id)
-        text = store.get_story(db, story_id)["transcript"] or ""
-        print(f"{'added ' if ok else 'NO TEXT'} {src.name} -> {story_id}  {text[:70]!r}")
+        row = store.get_story(db, story_id)
+        note = "" if row["status"] == "approved" else f"  [{row['status']}: held for review]"
+        print(f"{'added ' if ok else 'NO TEXT'} {src.name} -> {story_id}  {(row['transcript'] or '')[:70]!r}{note}")
 
 
 async def retry() -> None:
     db = store.connect()
     rows = db.execute("SELECT id FROM stories WHERE audio_path IS NOT NULL AND consent IS NOT NULL "
-                      "AND (transcript IS NULL OR transcript = '')").fetchall()
+                      "AND (transcript IS NULL OR transcript = '' OR card_json IS NULL)").fetchall()
     for row in rows:
         ok = await pipeline.process_story(db, row["id"])
         print(f"{'ok  ' if ok else 'FAIL'} {row['id']}")

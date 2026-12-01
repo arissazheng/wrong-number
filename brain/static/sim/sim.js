@@ -308,6 +308,10 @@ socket("/ws/tv", (msg) => {
   if (msg.type === "hello") {
     channelPositions = Object.fromEntries(Object.entries(msg.knob_to_channel).map(([k, v]) => [+k, v]));
     drawKnob();
+    // Channels come from the rotary dial (MVP) or the TV knob, depending on the brain's CHANNEL_SELECT.
+    const dialMode = msg.channel_select !== "knob";
+    document.querySelector(".knob-row").hidden = dialMode;
+    $("channel-hint").hidden = !dialMode;
   }
 }, document.createElement("span"));
 

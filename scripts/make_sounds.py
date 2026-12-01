@@ -7,6 +7,7 @@ macOS `say` command as a placeholder until real TTS (Cartesia) is wired up.
 """
 
 import math
+import random
 import shutil
 import struct
 import subprocess
@@ -28,7 +29,14 @@ VOICE_LINES = {
         "Thank you. Dial one to let a stranger hear this someday. "
         "Dial two to keep it just between us."
     ),
-    "thanks": "Thank you. Someone has left a story for you, too. Keep listening.",
+    "thanks": "Thank you. Someone has left a story for you, too.",
+    "choose_channel": (
+        "There are three lines open for you. "
+        "Dial one for a stranger. "
+        "Dial two for someone like you. "
+        "Dial three for someone on the other side. "
+        "You can dial again at any time to switch lines."
+    ),
     "quiet_line": "The line is quiet tonight. No one else has left a story yet. But someone will hear yours.",
     "goodbye": "Thank you for calling. You can hang up now.",
 }
@@ -88,6 +96,14 @@ def main():
     write_wav("pickup", click() + silence(0.25))
     write_wav("hangup", click() + silence(0.05) + click())
     write_wav("beep", tone([1000], 0.35, 0.3))
+    # Line static (between TV stations): soft filtered noise with a little crackle. Looped.
+    rng = random.Random(7)
+    noise, prev = [], 0.0
+    for i in range(RATE * 3):
+        prev = 0.92 * prev + 0.08 * rng.uniform(-1, 1)
+        crackle = rng.uniform(-0.6, 0.6) if rng.random() < 0.0015 else 0.0
+        noise.append(0.9 * prev + crackle)
+    write_wav("line_static", noise)
     for name, text in VOICE_LINES.items():
         make_voice(name, text)
 

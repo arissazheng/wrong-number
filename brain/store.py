@@ -117,6 +117,33 @@ def random_playable(db, *, exclude: str | None = None, recent_minutes: int = 10)
     ).fetchone()
 
 
+def set_card(db, story_id: str, card: dict) -> None:
+    db.execute("UPDATE stories SET card_json = ? WHERE id = ?", (json.dumps(card), story_id))
+    db.commit()
+
+
+def match_candidates(db, *, exclude: str | None = None, recent_minutes: int = 10, limit: int = 400) -> list[dict]:
+    """Every story a caller may be matched with, oldest first (a stable order keeps the prompt cacheable)."""
+    rows = db.execute(
+        f"""SELECT id, transcript, card_json FROM stories WHERE {PLAYABLE} AND id != ?
+            AND (is_seed = 1 OR datetime(created_at) < datetime('now', ?))
+            ORDER BY created_at, id LIMIT ?""",
+        (exclude or "", f"-{recent_minutes} minutes", limit),
+    ).fetchall()
+    return [{"id": r["id"], "transcript": r["transcript"],
+             "card": json.loads(r["card_json"]) if r["card_json"] else None} for r in rows]
+
+
+def add_connection(db, story_a: str, story_b: str, channel: int, rationale: str | None, text: str | None) -> int:
+    """Record a connection; its id is the 'CONNECTION NO.' printed on the receipt."""
+    cur = db.execute(
+        "INSERT INTO connections (story_a, story_b, channel, rationale, text, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (story_a, story_b, channel, rationale, text, now()),
+    )
+    db.commit()
+    return cur.lastrowid
+
+
 def discard_story(db, story_id: str) -> None:
     """Hang-up before consent: remove the row and the audio file."""
     row = db.execute("SELECT audio_path FROM stories WHERE id = ?", (story_id,)).fetchone()

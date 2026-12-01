@@ -31,6 +31,17 @@ RECORD_MAX_S = 75
 RECORD_SILENCE_STOP_S = 4
 CONSENT_TIMEOUT_S = 20.0    # no answer to consent -> keep private (the safe default)
 
+# Matching. Starts at consent; the "thanks" line plays meanwhile. Past this, play a random stranger.
+MATCH_TIMEOUT_S = 30.0
+STATIC_GIVE_UP_S = 20.0     # knob left between stations this long during playback -> end the call
+
+# How the visitor picks a channel:
+#   "dial": after consent the phone asks them to dial 1, 2 or 3; dialing again during playback switches (MVP)
+#   "knob": the TV's channel knob (once the hardware is wired)
+CHANNEL_SELECT = os.environ.get("CHANNEL_SELECT", "dial")
+DEFAULT_CHANNEL = 2            # if they don't dial a channel in time
+CHANNEL_CHOICE_TIMEOUT_S = 12.0
+
 # TV knob. Physical positions are labeled like a VHF tuner, 2-13.
 KNOB_POSITIONS = list(range(2, 14))
 KNOB_TO_CHANNEL = {2: 1, 4: 2, 6: 3}   # every other position is static
